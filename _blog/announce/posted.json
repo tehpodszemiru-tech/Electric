@@ -30,11 +30,15 @@
     "social_version": 1
   },
   "elektrokotel-chastnyj-dom-moshchnost-vvod": {
-    "telegram_message_id": 35,
+    "telegram_message_id": 37,
     "telegram": "ok"
   },
   "obogrev-krovli-vodostokov": {
-    "telegram_message_id": 36,
+    "telegram_message_id": 38,
+    "telegram": "ok"
+  },
+  "vvod-elektrichestva-sip-dom": {
+    "telegram_message_id": 39,
     "telegram": "ok"
   }
 }
