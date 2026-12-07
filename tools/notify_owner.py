@@ -22,7 +22,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DRY = os.environ.get("DRY_RUN") == "1"
 MIN_QUEUED = 4         # меньше тем в очереди: предупреждаем
-MIN_FREE_COVERS = 3    # меньше свободных фото для обложек: предупреждаем
 PR_STALE_DAYS = 3      # PR без слияния дольше: напоминаем
 SILENCE_DAYS = 10      # блог без новых статей дольше: предупреждаем
 
@@ -55,17 +54,6 @@ def queued_topics() -> int:
     return len(re.findall(r"^- \[queued\]", t, re.M))
 
 
-def free_covers() -> int:
-    persona = (ROOT / "_blog" / "agent" / "PERSONA.md").read_text(encoding="utf-8")
-    suitable = set()
-    for ln in persona.split("\n"):
-        m = re.match(r"^\|\s*`([^`]+\.(?:jpg|png))`\s*\|.*\|\s*(да[^|]*)\|\s*$", ln)
-        if m:
-            suitable.add(m.group(1))
-    used = {p.get("cover") for p in posts() if p.get("cover")}
-    return len(suitable - used)
-
-
 def open_blog_prs():
     token, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
     if not (token and repo):
@@ -88,10 +76,6 @@ def mode_health():
     if q < MIN_QUEUED:
         problems.append(f"Контент-план: в очереди осталось тем: {q}. Агент пополняет его сам в первый понедельник месяца, "
                         f"но можно запустить рутину вручную или добавить темы в _blog/agent/TOPICS.md.")
-    fc = free_covers()
-    if fc < MIN_FREE_COVERS:
-        problems.append(f"Фото: свободных кадров для обложек осталось: {fc}. Добавьте новые фото объектов в assets/photos "
-                        f"и опишите их в _blog/agent/PERSONA.md (таблица фото).")
     now = datetime.now(timezone.utc)
     for pr in open_blog_prs():
         created = datetime.fromisoformat(pr["created_at"].replace("Z", "+00:00"))
@@ -108,7 +92,7 @@ def mode_health():
         send("Блог ВИМ-ИНЖЕНЕРКА: что требует внимания\n\n" + "\n\n".join(f"• {p}" for p in problems))
     else:
         print("Всё в порядке, уведомлений нет.")
-    print(f"queued={q}, free_covers={fc}")
+    print(f"queued={q}")
 
 
 if __name__ == "__main__":
