@@ -79,7 +79,6 @@ jobs:
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           VK_GROUP_TOKEN: ${{ secrets.VK_GROUP_TOKEN }}
           VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
-          VK_USER_TOKEN: ${{ secrets.VK_USER_TOKEN }}
           ANNOUNCE_SLUGS: ${{ steps.scope.outputs.slugs }}
           ANNOUNCE_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'both' }}
         run: python3 tools/announce.py

@@ -34,10 +34,51 @@ class AnnounceDispatchTests(unittest.TestCase):
             patch.object(announce, "ANN_DIR", self.ann_dir),
             patch.object(announce, "POSTED", self.posted_file),
             patch.object(announce, "wait_live", return_value=True),
-            patch.object(announce, "cover_for_slug", return_value="cover.jpg"),
             patch.dict("os.environ", env, clear=True),
         ):
             return announce.main()
+
+    def test_vk_single_posts_text_without_photo_or_attachment(self):
+        text = "Заголовок\n\nТекст статьи\n\nЧитать полностью: https://example.test/article/"
+        with (
+            patch.object(announce, "_vk_api", return_value={"post_id": 81}) as api,
+            patch.dict("os.environ", {"VK_GROUP_TOKEN": "test-token", "VK_GROUP_ID": "123"}),
+        ):
+            self.assertEqual(announce.publish_vk_single(text), ("ok", 81))
+
+        api.assert_called_once()
+        method, params, token = api.call_args.args
+        self.assertEqual(method, "wall.post")
+        self.assertEqual(token, "test-token")
+        self.assertEqual(params["message"], text)
+        self.assertNotIn("attachments", params)
+
+    def test_vk_teaser_posts_text_and_link_without_photo(self):
+        with (
+            patch.object(announce, "_vk_api", return_value=82) as api,
+            patch.dict("os.environ", {"VK_GROUP_TOKEN": "test-token", "VK_GROUP_ID": "123"}),
+        ):
+            self.assertEqual(
+                announce.publish_vk_teaser("Короткий анонс", "https://example.test/article/"),
+                ("ok", 82),
+            )
+
+        method, params, _token = api.call_args.args
+        self.assertEqual(method, "wall.post")
+        self.assertIn("Читать полностью: https://example.test/article/", params["message"])
+        self.assertNotIn("attachments", params)
+
+    def test_vk_article_copy_has_fixed_text_structure(self):
+        link = "https://example.test/blog/vvod-elektrichestva-sip-dom/"
+        _telegram, vk = announce.build_single_from_post(
+            "vvod-elektrichestva-sip-dom",
+            {"hashtags": ["#электрика", "#самара"]},
+            link,
+        )
+        self.assertTrue(vk.startswith("Электрический ввод в дом из СИП-панелей:"))
+        self.assertIn("\n\n— ", vk)
+        self.assertIn("Читать полностью: " + link, vk)
+        self.assertTrue(vk.endswith("#электрика #самара"))
 
     def test_merge_scope_does_not_retry_older_incomplete_announcements(self):
         self.add_announcement("sip", "new telegram", "new vk")

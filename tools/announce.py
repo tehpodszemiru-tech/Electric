@@ -5,10 +5,9 @@
 под лимит. Полная версия — только на сайте. Настройки: `_blog/announce/<slug>.json`.
 
 Секреты: TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, VK_GROUP_TOKEN, VK_GROUP_ID.
-Опционально VK_USER_TOKEN — личный ключ админа (scope: photos, wall, groups) для загрузки
-обложки; ключ сообщества часто не даёт photos.getWallUploadServer (ошибка 27).
+VK получает текстовый пост; фото после проверки добавляется вручную в интерфейсе VK.
+Формат VK: заголовок, абзацы, списки/врезки, ссылка на статью, затем хештеги.
 DRY_RUN=1 — без отправки.
-VK_ADD_PHOTO=1 + REPUBLISH_SLUG — обложка к записи через wall.edit (нужны VK_USER_TOKEN и VK_POST_ID).
 Журнал хранит подтверждённый статус и версию доставки отдельно для каждого канала.
 Сохранённые ID остаются справочными и не используются для решения, отправлять ли пост.
 """
@@ -201,11 +200,10 @@ def _fit_tg(html_text: str, limit: int, suffix_html: str) -> str:
     return f"<b>{html.escape(fitted.split(chr(10))[0][:120])}</b>\n\n" + suffix_html
 
 
-def build_single_from_post(slug: str, ann: dict, link: str) -> tuple[str, str, str]:
-    """Один HTML для TG, один текст для VK, URL обложки."""
+def build_single_from_post(slug: str, ann: dict, link: str) -> tuple[str, str]:
+    """Собирает HTML для Telegram и структурированный текстовый пост для VK."""
     post = parse_post(POSTS_DIR / f"{slug}.md")
     title = post["title"]
-    cover = abs_url(post["image"])
     tags = " ".join(ann.get("hashtags", []))
     suffix_vk = f"\n\nЧитать полностью: {link}"
     if tags:
@@ -241,7 +239,7 @@ def build_single_from_post(slug: str, ann: dict, link: str) -> tuple[str, str, s
     if len(vk_full) > VK_LIMIT:
         vk_full = _fit_plain(vk_body, VK_LIMIT, suffix_vk)
 
-    return tg_full, vk_full, cover
+    return tg_full, vk_full
 
 
 def effective_format(ann: dict) -> str:
@@ -361,76 +359,6 @@ def _vk_group_ids():
     return token, gid.lstrip("-")
 
 
-def _vk_photo_api_token():
-    """Загрузка фото на стену сообщества — через ключ админа или ключ сообщества с правом «Фото»."""
-    user = os.environ.get("VK_USER_TOKEN", "").strip()
-    if user:
-        return user
-    token, _gid = _vk_group_ids()
-    return token
-
-
-def _vk_edit_api_token():
-    user = os.environ.get("VK_USER_TOKEN", "").strip()
-    if user:
-        return user
-    token, _gid = _vk_group_ids()
-    return token
-
-
-def _image_part(image_url: str) -> tuple[bytes, str, str]:
-    if not wait_live(image_url, minutes=3):
-        raise RuntimeError(f"обложка недоступна: {image_url}")
-    _status, img, ctype = http(image_url, timeout=90)
-    if len(img) < 256:
-        raise RuntimeError(f"обложка слишком мала или пустая: {image_url}")
-    if img[:3] == b"\xff\xd8\xff":
-        mime, ext = "image/jpeg", "jpg"
-    elif img[:4] == b"\x89PNG":
-        mime, ext = "image/png", "png"
-    elif "png" in ctype.lower():
-        mime, ext = "image/png", "png"
-    else:
-        mime, ext = "image/jpeg", "jpg"
-    return img, mime, ext
-
-
-def _vk_upload_wall_photo(token, gid, image_url):
-    img, mime, ext = _image_part(image_url)
-    photo_token = _vk_photo_api_token()
-    if not photo_token:
-        raise RuntimeError("нет VK_GROUP_TOKEN / VK_USER_TOKEN для загрузки фото")
-    up = _vk_api("photos.getWallUploadServer", {"group_id": gid}, photo_token)
-    upload_url = up["upload_url"]
-    boundary = "----vimboundary7MA4YWxkTrZu0gW"
-    body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="photo"; filename="cover.{ext}"\r\n'
-        f"Content-Type: {mime}\r\n\r\n"
-    ).encode() + img + f"\r\n--{boundary}--\r\n".encode()
-    req = urllib.request.Request(
-        upload_url,
-        data=body,
-        headers={
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "User-Agent": "vim-blog-announce/1.0",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=90) as r:
-        saved = json.loads(r.read().decode())
-    for key in ("photo", "server", "hash"):
-        if key not in saved:
-            raise RuntimeError(f"VK upload: нет поля {key!r} в ответе сервера")
-    resp = _vk_api("photos.saveWallPhoto", {
-        "group_id": gid,
-        "photo": saved["photo"],
-        "server": saved["server"],
-        "hash": saved["hash"],
-    }, photo_token)
-    p = resp[0]
-    return f"photo{p['owner_id']}_{p['id']}"
-
-
 def _vk_wall_post_id(response):
     if isinstance(response, int):
         return response
@@ -439,129 +367,50 @@ def _vk_wall_post_id(response):
     return None
 
 
-def _vk_post_wall(token, gid, message: str, cover_url: str, link: str, require_photo: bool = True):
-    """Один успешный wall.post; без второго поста «только текст» при ошибке вложений."""
-    owner = f"-{gid}"
-    base = {"owner_id": owner, "from_group": 1, "message": message[:VK_LIMIT]}
-    photo_att = None
-    if cover_url:
-        photo_att = _vk_upload_wall_photo(token, gid, cover_url)
-    # Ссылка во вложениях без фото у VK часто отклоняется (link_photo_sizing_rule).
-    att_variants = []
-    if photo_att:
-        att_variants.append(f"{photo_att},{link}")
-        att_variants.append(photo_att)
-    elif not require_photo:
-        att_variants.append(link)
-    last_err = None
-    for att in att_variants:
-        try:
-            resp = _vk_api("wall.post", dict(base, attachments=att), token)
-            post_id = _vk_wall_post_id(resp)
-            if post_id is None:
-                raise RuntimeError(f"VK wall.post: неожиданный ответ {resp!r}")
-            return post_id
-        except RuntimeError as e:
-            last_err = e
-    if require_photo and not photo_att:
-        raise RuntimeError(f"VK: не удалось загрузить обложку ({cover_url})") from last_err
-    raise last_err or RuntimeError("VK wall.post failed")
-
-
-
-def vk_add_cover_to_existing_post(slug: str, link: str, cover_url: str) -> str:
-    """Добавляет обложку к записи на стене (wall.edit), без нового wall.post."""
-    _group_token, gid = _vk_group_ids()
-    edit_token = _vk_edit_api_token()
-    if not (edit_token and gid):
-        return "skip"
-    owner = f"-{gid}"
-    post_id_raw = os.environ.get("VK_POST_ID", "").strip()
-    if not post_id_raw:
-        raise RuntimeError(
-            "VK_POST_ID не задан: откройте запись на стене, id в адресе wall-242240569_<число>"
-        )
-    post_id = int(post_id_raw)
-    if DRY:
-        print(f"[VK patch] {slug} post_id={post_id} cover={cover_url}")
-        return "dry"
-    photo_att = _vk_upload_wall_photo(_group_token or edit_token, gid, cover_url)
-    _vk_api(
-        "wall.edit",
+def _vk_post_wall(token, gid, message: str):
+    """Публикует только текст; фото и его проверка остаются в интерфейсе VK."""
+    response = _vk_api(
+        "wall.post",
         {
-            "owner_id": owner,
-            "post_id": post_id,
-            "attachments": f"{photo_att},{link}",
+            "owner_id": f"-{gid}",
+            "from_group": 1,
+            "message": message[:VK_LIMIT],
         },
-        edit_token,
+        token,
     )
-    print(f"{slug}: обложка добавлена к записи id={post_id}")
-    return "ok"
+    post_id = _vk_wall_post_id(response)
+    if post_id is None:
+        raise RuntimeError(f"VK wall.post: неожиданный ответ {response!r}")
+    return post_id
 
 
-def vk_edit_wall_post(post_id: int, message: str, cover_url: str, link: str) -> str:
-    """Обновляет текст и вложения существующей записи (без wall.post)."""
-    _group_token, gid = _vk_group_ids()
-    edit_token = _vk_edit_api_token()
-    if not (edit_token and gid):
-        return "skip"
-    owner = f"-{gid}"
-    params = {
-        "owner_id": owner,
-        "post_id": int(post_id),
-        "message": message[:VK_LIMIT],
-    }
-    if cover_url:
-        photo_att = _vk_upload_wall_photo(_group_token or edit_token, gid, cover_url)
-        params["attachments"] = f"{photo_att},{link}"
-    else:
-        params["attachments"] = link
-    if DRY:
-        print(f"[VK edit] post_id={post_id} cover={cover_url}")
-        return "dry"
-    _vk_api("wall.edit", params, edit_token)
-    return "ok"
-
-
-def publish_vk_single(vk_text: str, cover_url: str, link: str):
+def publish_vk_single(vk_text: str):
     token, gid = _vk_group_ids()
     if not (token and gid):
         return "skip", None
     if DRY:
-        print(f"[VK] {len(vk_text)} chars cover={cover_url}")
+        print(f"[VK text-only] {len(vk_text)} chars; фото добавляется вручную")
         return "dry", None
-    post_id = _vk_post_wall(token, gid, vk_text, cover_url, link, require_photo=True)
+    post_id = _vk_post_wall(token, gid, vk_text)
     return "ok", post_id
 
 
-def publish_vk_teaser(text, link, cover_url: str = ""):
+def publish_vk_teaser(text, link):
     token, gid = _vk_group_ids()
     if not (token and gid):
         return "skip", None
-    msg = f"{text}" + chr(10) * 2 + f"Читать полностью: {link}"
+    msg = f"{text}\n\nЧитать полностью: {link}"
     if len(msg) > VK_LIMIT:
         msg = _fit_plain(text, VK_LIMIT, f"\n\nЧитать полностью: {link}")
     if DRY:
-        print("[VK teaser]", msg[:200], "…")
+        print("[VK text-only teaser]", msg[:200], "…")
         return "dry", None
-    if cover_url:
-        post_id = _vk_post_wall(token, gid, msg, cover_url, link, require_photo=False)
-    else:
-        resp = _vk_api(
-            "wall.post",
-            {"owner_id": f"-{gid}", "from_group": 1, "message": msg, "attachments": link},
-            token,
-        )
-        post_id = _vk_wall_post_id(resp)
+    post_id = _vk_post_wall(token, gid, msg)
     return "ok", post_id
 
 
 def _want_social_version(ann: dict) -> int:
     return int(ann.get("social_version", 1))
-
-
-def cover_for_slug(slug: str) -> str:
-    return abs_url(parse_post(POSTS_DIR / f"{slug}.md")["image"])
 
 
 def _channel_posted_version(done: dict, channel: str) -> int:
@@ -584,27 +433,9 @@ def _channel_needs_publish(done: dict, channel: str, want: int) -> bool:
 def main():
     posted = json.loads(POSTED.read_text(encoding="utf-8")) if POSTED.exists() else {}
     changed, failed = False, False
-    only_slug = os.environ.get("REPUBLISH_SLUG", "").strip()
-    vk_patch = os.environ.get("VK_ADD_PHOTO") == "1"
-
-    if vk_patch:
-        if not only_slug:
-            print("VK_ADD_PHOTO=1 требует REPUBLISH_SLUG=<slug>", file=sys.stderr)
-            return 1
-        link = f"{SITE}/blog/{only_slug}/"
-        try:
-            status = vk_add_cover_to_existing_post(only_slug, link, cover_for_slug(only_slug))
-            print(f"{only_slug}/vk-patch: {status}")
-        except Exception as e:
-            print(f"{only_slug}/vk-patch: ОШИБКА {e}", file=sys.stderr)
-            return 1
-        return 0
-
     raw_slugs = os.environ.get("ANNOUNCE_SLUGS")
     if raw_slugs is not None:
         selected_slugs = {slug.strip() for slug in raw_slugs.split(",") if slug.strip()}
-    elif only_slug:
-        selected_slugs = {only_slug}
     else:
         selected_slugs = None
 
@@ -634,11 +465,9 @@ def main():
             continue
 
         fmt = effective_format(ann)
-        tg_html, vk_text, cover = None, None, None
+        tg_html, vk_text = None, None
         if fmt != "teaser":
-            tg_html, vk_text, cover = build_single_from_post(slug, ann, link)
-        else:
-            cover = cover_for_slug(slug)
+            tg_html, vk_text = build_single_from_post(slug, ann, link)
 
         for name in pending_channels:
             vk_post_id = None
@@ -656,13 +485,13 @@ def main():
                         if status == "ok" and tg_msg_id:
                             done["telegram_message_id"] = tg_msg_id
                     else:
-                        status, vk_post_id = publish_vk_teaser(text, link, cover)
+                        status, vk_post_id = publish_vk_teaser(text, link)
                 elif name == "telegram":
                     status, tg_msg_id = publish_telegram_single(tg_html, link)
                     if status == "ok" and tg_msg_id:
                         done["telegram_message_id"] = tg_msg_id
                 else:
-                    status, vk_post_id = publish_vk_single(vk_text, cover, link)
+                    status, vk_post_id = publish_vk_single(vk_text)
             except Exception as e:
                 print(f"{slug}/{name}: ОШИБКА {e}", file=sys.stderr)
                 failed = True
