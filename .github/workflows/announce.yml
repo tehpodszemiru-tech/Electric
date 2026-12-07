@@ -71,7 +71,7 @@ jobs:
         if: steps.scope.outputs.slugs != ''
         run: |
           git fetch origin main
-          git switch --force-create main --track origin/main
+          git switch --force-create main --track=direct origin/main
       - name: Опубликовать анонсы
         if: steps.scope.outputs.slugs != ''
         env:
