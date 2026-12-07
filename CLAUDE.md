@@ -92,14 +92,15 @@ proektirovanie, santehnika); список фото хранится в
 - Сборка: `python tools/build_blog.py` → `blog/<slug>/index.html`, `blog/index.html`,
   `blog/rss.xml`, `sitemap.xml`. Сгенерированный HTML **коммитится** (Pages деплоит ветку как есть).
   Стили — `assets/blog.css` (токены те же, что в `index.html`).
-- Обложки: у поста поля `cover` (файл из `assets/photos/`) и `focus`; `python tools/make_covers.py` режет
-  горизонтальную обложку `assets/covers/<slug>.jpg` (нужен Pillow), `build_blog.py` её подхватывает. Обложки не повторять.
+- Иллюстрация статьи: одна уникальная иллюстрация ImageGen в `assets/covers/<slug>.<ext>`.
+  Один и тот же файл указывается в frontmatter `image:` и вставляется один раз после вступления статьи;
+  архивные фото из `assets/photos/` в новых статьях не используются. `tools/make_covers.py` оставлен для старых постов.
 - Агент-автор: `_blog/agent/PERSONA.md` (промпт мастера и правила честности),
   `FACTS.md` (реальные случаи/цены — заполняет владелец), `TOPICS.md` (контент-план).
 - Соцсети: `_blog/announce/<slug>.json` (`format: full`, hashtags, **`social_version`**) → при изменении
-  этого JSON в `main` срабатывает `.github/workflows/announce.yml` → `tools/announce.py` выкладывает
-  **полный текст в Telegram**, а во VK — текст по шаблону: заголовок, абзацы, списки/врезки,
-  ссылка на статью и хештеги. Фото к VK-публикации добавляется вручную после проверки текста. Повтор
+  этого JSON в `main` срабатывает `.github/workflows/announce.yml` → `tools/announce.py` берёт текст статьи
+  и одну иллюстрацию. В Telegram отправляется **полный текст**, а во VK — текст по шаблону: заголовок,
+  абзацы, списки/врезки, ссылка на статью и хештеги. Фото к VK-публикации добавляется вручную после проверки текста. Повтор
   после правки: увеличить `social_version`
   (вкладка «Статьи» в `tools/blog_dashboard/` или вручную). Учёт — `_blog/announce/posted.json`
   (`telegram_message_id`, `vk_post_id` для правки постов без дублей).
