@@ -9,8 +9,8 @@
 обложки; ключ сообщества часто не даёт photos.getWallUploadServer (ошибка 27).
 DRY_RUN=1 — без отправки.
 VK_ADD_PHOTO=1 + REPUBLISH_SLUG — обложка к записи через wall.edit (нужны VK_USER_TOKEN и VK_POST_ID).
-При повторной публикации (social_version выше) скрипт редактирует посты по
-telegram_message_id и vk_post_id из posted.json, без новых записей.
+Журнал хранит подтверждённый статус и версию доставки отдельно для каждого канала.
+Сохранённые ID остаются справочными и не используются для решения, отправлять ли пост.
 """
 import html
 import json
@@ -560,47 +560,31 @@ def _want_social_version(ann: dict) -> int:
     return int(ann.get("social_version", 1))
 
 
-def _posted_social_version(done: dict) -> int:
-    return int(done.get("social_version", 0))
-
-
-def sync_legacy_version(ann: dict, done: dict) -> bool:
-    """Старые посты уже в ТГ/ВК, но без social_version — только синхронизация, без повторной отправки."""
-    want = _want_social_version(ann)
-    have = _posted_social_version(done)
-    if (
-        done.get("telegram") == "ok"
-        and done.get("vk") == "ok"
-        and have < want
-        and have == 0
-        and want == 1
-    ):
-        done["social_version"] = want
-        return True
-    return False
-
-
-def needs_social_publish(ann: dict, done: dict) -> bool:
-    want = _want_social_version(ann)
-    have = _posted_social_version(done)
-    if done.get("telegram") != "ok" or done.get("vk") != "ok":
-        return True
-    if want > have and have > 0:
-        return True
-    if want > have and have == 0:
-        return False
-    return False
-
-
 def cover_for_slug(slug: str) -> str:
     return abs_url(parse_post(POSTS_DIR / f"{slug}.md")["image"])
+
+
+def _channel_posted_version(done: dict, channel: str) -> int:
+    """Версия доставки канала; старые записи "ok" считаются доставкой первой версии."""
+    key = f"{channel}_social_version"
+    if key in done:
+        return int(done[key])
+    if "social_version" in done:
+        return int(done["social_version"])
+    return 1 if done.get(channel) == "ok" else 0
+
+
+def _channel_needs_publish(done: dict, channel: str, want: int) -> bool:
+    return not (
+        done.get(channel) == "ok"
+        and _channel_posted_version(done, channel) >= want
+    )
 
 
 def main():
     posted = json.loads(POSTED.read_text(encoding="utf-8")) if POSTED.exists() else {}
     changed, failed = False, False
     only_slug = os.environ.get("REPUBLISH_SLUG", "").strip()
-    force = os.environ.get("FORCE_REPOST") == "1"
     vk_patch = os.environ.get("VK_ADD_PHOTO") == "1"
 
     if vk_patch:
@@ -616,40 +600,34 @@ def main():
             return 1
         return 0
 
+    raw_slugs = os.environ.get("ANNOUNCE_SLUGS")
+    if raw_slugs is not None:
+        selected_slugs = {slug.strip() for slug in raw_slugs.split(",") if slug.strip()}
+    elif only_slug:
+        selected_slugs = {only_slug}
+    else:
+        selected_slugs = None
+
+    selected_channel = os.environ.get("ANNOUNCE_CHANNEL", "both").strip().lower()
+    if selected_channel not in {"both", "telegram", "vk"}:
+        print(f"Неизвестный ANNOUNCE_CHANNEL: {selected_channel}", file=sys.stderr)
+        return 2
+    channels = ("telegram", "vk") if selected_channel == "both" else (selected_channel,)
+
     for f in sorted(ANN_DIR.glob("*.json")):
         slug = f.stem
-        if slug == "posted":
-            continue
-        if only_slug and slug != only_slug:
+        if slug == "posted" or (selected_slugs is not None and slug not in selected_slugs):
             continue
         done = posted.setdefault(slug, {})
         ann = json.loads(f.read_text(encoding="utf-8"))
+        want = _want_social_version(ann)
+        pending_channels = [
+            name for name in channels if _channel_needs_publish(done, name, want)
+        ]
+        if not pending_channels:
+            continue
+
         link = f"{SITE}/blog/{slug}/"
-
-        if sync_legacy_version(ann, done):
-            changed = True
-            print(f"{slug}: синхронизация social_version (без повторной отправки)")
-            continue
-
-        if not force and not needs_social_publish(ann, done):
-            continue
-
-        want, have = _want_social_version(ann), _posted_social_version(done)
-        is_republish = force or (want > have and have > 0)
-        tg_edit_id = done.get("telegram_message_id")
-        vk_edit_id = done.get("vk_post_id")
-        can_edit_tg = is_republish and tg_edit_id
-        can_edit_vk = is_republish and vk_edit_id
-
-        if is_republish and not (can_edit_tg or can_edit_vk):
-            done.pop("telegram", None)
-            done.pop("vk", None)
-            print(
-                f"{slug}: нет telegram_message_id / vk_post_id в posted.json — "
-                "будет новый пост (старый вручную удалите или оставьте)",
-                file=sys.stderr,
-            )
-
         if not wait_live(link):
             print(f"{slug}: статья не открылась за отведённое время, пропуск", file=sys.stderr)
             failed = True
@@ -662,7 +640,7 @@ def main():
         else:
             cover = cover_for_slug(slug)
 
-        for name in ("telegram", "vk"):
+        for name in pending_channels:
             vk_post_id = None
             try:
                 if fmt == "teaser":
@@ -674,48 +652,35 @@ def main():
                     if not text:
                         continue
                     if name == "telegram":
-                        if can_edit_tg:
-                            status = edit_telegram_teaser(int(tg_edit_id), ann.get("telegram", "").strip(), link)
-                        else:
-                            status, tg_msg_id = publish_telegram_teaser(text, link)
-                            if status == "ok" and tg_msg_id:
-                                done["telegram_message_id"] = tg_msg_id
-                    else:
-                        vk_msg = f"{text}\n\nЧитать полностью: {link}"
-                        if len(vk_msg) > VK_LIMIT:
-                            vk_msg = _fit_plain(text, VK_LIMIT, f"\n\nЧитать полностью: {link}")
-                        if can_edit_vk:
-                            status = vk_edit_wall_post(int(vk_edit_id), vk_msg, cover, link)
-                            vk_post_id = int(vk_edit_id)
-                        else:
-                            status, vk_post_id = publish_vk_teaser(ann.get("vk", "").strip(), link, cover)
-                elif name == "telegram":
-                    if can_edit_tg:
-                        status = edit_telegram_single(int(tg_edit_id), tg_html, link)
-                    else:
-                        status, tg_msg_id = publish_telegram_single(tg_html, link)
+                        status, tg_msg_id = publish_telegram_teaser(text, link)
                         if status == "ok" and tg_msg_id:
                             done["telegram_message_id"] = tg_msg_id
-                else:
-                    if can_edit_vk:
-                        status = vk_edit_wall_post(int(vk_edit_id), vk_text, cover, link)
-                        vk_post_id = int(vk_edit_id)
                     else:
-                        status, vk_post_id = publish_vk_single(vk_text, cover, link)
+                        status, vk_post_id = publish_vk_teaser(text, link, cover)
+                elif name == "telegram":
+                    status, tg_msg_id = publish_telegram_single(tg_html, link)
+                    if status == "ok" and tg_msg_id:
+                        done["telegram_message_id"] = tg_msg_id
+                else:
+                    status, vk_post_id = publish_vk_single(vk_text, cover, link)
             except Exception as e:
                 print(f"{slug}/{name}: ОШИБКА {e}", file=sys.stderr)
                 failed = True
                 continue
             if status == "ok":
                 done[name] = "ok"
+                done[f"{name}_social_version"] = want
                 if name == "vk" and vk_post_id:
                     done["vk_post_id"] = vk_post_id
                 changed = True
-            action = "edit" if (name == "telegram" and can_edit_tg) or (name == "vk" and can_edit_vk) else "post"
-            print(f"{slug}/{name}: {status} ({action})")
+            print(f"{slug}/{name}: {status} (post)")
 
-        if done.get("telegram") == "ok" and done.get("vk") == "ok":
-            done["social_version"] = _want_social_version(ann)
+        if all(
+            done.get(name) == "ok" and _channel_posted_version(done, name) >= want
+            for name in ("telegram", "vk")
+        ):
+            done["social_version"] = want
+            changed = True
 
     if changed and not DRY:
         POSTED.write_text(json.dumps(posted, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
