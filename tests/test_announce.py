@@ -61,6 +61,28 @@ class AnnounceDispatchTests(unittest.TestCase):
         self.assertEqual(saved["elektrokotel"], {"telegram": "ok"})
         self.assertEqual(saved["obogrev"], {"telegram": "ok"})
 
+    def test_fresh_legacy_partial_delivery_skips_telegram_and_sends_vk(self):
+        self.add_announcement("article", "telegram copy", "vk copy")
+        old_journal = {}
+        fresh_main_journal = {"article": {"telegram": "ok"}}
+        self.assertNotIn("article", old_journal)
+        self.assertNotIn("social_version", fresh_main_journal["article"])
+
+        with (
+            patch.object(announce, "publish_telegram_teaser") as tg,
+            patch.object(announce, "publish_vk_teaser", return_value=("ok", 74)) as vk,
+        ):
+            self.assertEqual(
+                self.run_main({"ANNOUNCE_SLUGS": "article"}, fresh_main_journal),
+                0,
+            )
+
+        tg.assert_not_called()
+        vk.assert_called_once()
+        saved = json.loads(self.posted_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["article"]["telegram"], "ok")
+        self.assertEqual(saved["article"]["vk"], "ok")
+
     def test_vk_only_retry_does_not_send_telegram_again(self):
         self.add_announcement("article", "telegram copy", "vk copy")
         posted = {"article": {"telegram": "ok", "telegram_message_id": 345}}
