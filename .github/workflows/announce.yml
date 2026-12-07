@@ -10,14 +10,17 @@ on:
   workflow_dispatch:
     inputs:
       slug:
-        description: "slug статьи (пусто — все, кому нужна отправка)"
-        required: false
+        description: "slug статьи для явного повтора"
+        required: true
         type: string
-      republish:
-        description: "Переопубликовать в ТГ/ВК даже без смены social_version"
-        required: false
-        type: boolean
-        default: false
+      channel:
+        description: "Канал отправки"
+        required: true
+        type: choice
+        options:
+          - both
+          - telegram
+          - vk
 
 permissions:
   contents: write
@@ -32,29 +35,52 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Сброс отметки для принудительной переотправки
-        if: github.event_name == 'workflow_dispatch' && inputs.republish && inputs.slug
+        with:
+          fetch-depth: 0
+      - name: Выбрать изменённые анонсы
+        id: scope
         run: |
           python3 <<'PY'
-          import json
-          from pathlib import Path
-          p = Path("_blog/announce/posted.json")
-          posted = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-          slug = "${{ inputs.slug }}"
-          rec = posted.setdefault(slug, {})
-          rec.pop("telegram", None)
-          rec.pop("vk", None)
-          p.write_text(json.dumps(posted, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          import os
+          import subprocess
+
+          if os.environ["EVENT_NAME"] == "workflow_dispatch":
+              slugs = [os.environ["INPUT_SLUG"].strip()]
+          else:
+              changed = subprocess.check_output([
+                  "git", "diff", "--diff-filter=AM", "--name-only", os.environ["BEFORE"], os.environ["AFTER"],
+                  "--", "_blog/announce/*.json",
+              ], text=True).splitlines()
+              slugs = sorted({
+                  path.removeprefix("_blog/announce/").removesuffix(".json")
+                  for path in changed
+                  if path.startswith("_blog/announce/")
+                  and path.endswith(".json")
+                  and path != "_blog/announce/posted.json"
+              })
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("slugs=" + ",".join(slugs) + "\n")
           PY
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SLUG: ${{ inputs.slug }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+      - name: Обновить checkout из main перед отправкой
+        if: steps.scope.outputs.slugs != ''
+        run: |
+          git fetch origin main
+          git switch --force-create main --track=direct origin/main
       - name: Опубликовать анонсы
+        if: steps.scope.outputs.slugs != ''
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           VK_GROUP_TOKEN: ${{ secrets.VK_GROUP_TOKEN }}
           VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
-          VK_USER_TOKEN: ${{ secrets.VK_USER_TOKEN }}
-          REPUBLISH_SLUG: ${{ github.event_name == 'workflow_dispatch' && inputs.slug || '' }}
-          FORCE_REPOST: ${{ github.event_name == 'workflow_dispatch' && inputs.republish && '1' || '0' }}
+          ANNOUNCE_SLUGS: ${{ steps.scope.outputs.slugs }}
+          ANNOUNCE_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'both' }}
         run: python3 tools/announce.py
       - name: Запомнить, что опубликовано
         if: always()
@@ -64,8 +90,8 @@ jobs:
             git config user.email "blog-bot@users.noreply.github.com"
             git add _blog/announce/posted.json
             git commit -m "blog: отметка об опубликованных анонсах [skip ci]"
-            git pull --rebase -q
+            git pull --rebase -q origin main
             # Даём GitHub Pages завершить деплой статьи, иначе ловим «deployment in progress».
             sleep 150
-            git push
+            git push origin main
           fi
