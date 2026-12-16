@@ -105,14 +105,16 @@ def _table_to_lines(rows) -> str:
     )
 
 
-def _body_lines(body_md: str) -> list[str]:
-    """Строки тела без картинок (подпись фото — одной строкой)."""
+def _body_lines(body_md: str, *, include_image_captions: bool) -> list[str]:
+    """Убирает Markdown изображений и при необходимости сохраняет подписи."""
     out = []
     for line in body_md.replace("\r\n", "\n").split("\n"):
         if m := re.match(r"^!\[([^\]]*)\]\(([^)\s]+)\)\s*$", line.strip()):
             alt = m.group(1).strip()
-            if alt:
+            if include_image_captions and alt:
                 out.append(f"📷 {alt}")
+            else:
+                out.append("")
             continue
         out.append(line)
     return out
@@ -210,16 +212,14 @@ def build_single_from_post(slug: str, ann: dict, link: str) -> tuple[str, str]:
         suffix_vk += f"\n\n{tags}"
     suffix_tg = f'\n\n<a href="{html.escape(link, quote=True)}">Читать полностью →</a>'
 
-    paras = _paragraphs(_body_lines(post["body_md"]))
     tg_parts = [f"<b>{html.escape(title)}</b>"]
-    vk_parts = [title, ""]
-
-    for para in paras:
-        tg = _para_to_tg(para)
-        vk = _para_to_vk(para)
-        if tg:
+    for para in _paragraphs(_body_lines(post["body_md"], include_image_captions=True)):
+        if tg := _para_to_tg(para):
             tg_parts.append(tg)
-        if vk:
+
+    vk_parts = [title, ""]
+    for para in _paragraphs(_body_lines(post["body_md"], include_image_captions=False)):
+        if vk := _para_to_vk(para):
             vk_parts.append(vk)
 
     tg_body = "\n\n".join(tg_parts)
