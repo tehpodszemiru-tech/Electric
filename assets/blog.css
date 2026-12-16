@@ -1,4 +1,5 @@
 /* Стили блога. Токены совпадают с главной страницей (index.html). */
+@import url("/assets/community.css");
 :root {
   --hero-bg: oklch(14% 0.030 245);
   --bg: oklch(97% 0.004 240);
