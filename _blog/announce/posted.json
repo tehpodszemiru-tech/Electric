@@ -40,5 +40,14 @@
   "vvod-elektrichestva-sip-dom": {
     "telegram_message_id": 39,
     "telegram": "ok"
+  },
+  "stoimost-elektriki-karkasnyj-dom": {
+    "telegram_message_id": 40,
+    "telegram": "ok",
+    "telegram_social_version": 1,
+    "vk": "ok",
+    "vk_social_version": 1,
+    "vk_post_id": 17,
+    "social_version": 1
   }
 }
